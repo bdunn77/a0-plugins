@@ -58,7 +58,17 @@ def _token() -> str:
     return token
 
 
-def _with_retries(label: str, fn: Any, max_attempts: int = 3) -> Any:
+def _is_throttle_error(err: Exception) -> bool:
+    text = str(err).lower()
+    return (
+        "was submitted too quickly" in text
+        or "secondary rate limit" in text
+        or "rate limit" in text
+        or "abuse detection" in text
+    )
+
+
+def _with_retries(label: str, fn: Any, max_attempts: int = 6) -> Any:
     last_err: Exception | None = None
     for attempt in range(1, max_attempts + 1):
         try:
@@ -76,8 +86,12 @@ def _with_retries(label: str, fn: Any, max_attempts: int = 3) -> Any:
             last_err = e
             if attempt == max_attempts:
                 raise
-            print(f"WARN: transient error during {label} attempt {attempt}/{max_attempts}: {e}")
-            time.sleep(2)
+            delay = 30 * attempt if _is_throttle_error(e) else 2
+            print(
+                f"WARN: transient error during {label} attempt {attempt}/{max_attempts}: {e} "
+                f"(retrying in {delay}s)"
+            )
+            time.sleep(delay)
     if last_err is not None:
         raise last_err
     raise RuntimeError("unreachable")
@@ -613,6 +627,8 @@ def _sync_existing_plugin(
         f"create discussion {plugin_name}",
         lambda: _create_discussion(repo_id, category_id, title, body),
     )
+    # GitHub throttles rapid discussion creation; pace it so rebuilds stay stable.
+    time.sleep(1.5)
     if suspension_comment and isinstance(discussion.get("id"), str):
         _with_retries(
             f"comment discussion {plugin_name}",
